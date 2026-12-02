@@ -1,0 +1,113 @@
+name: Release distribution
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version to publish (X.Y.Z)
+        required: true
+        type: string
+      previous:
+        description: Previously published version to use for an upgrade check
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-distribution
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: macos-15
+            platform: macos-aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      GROK_VERSION: ${{ inputs.version }}
+      GROK_RELEASE_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+      PLATFORM: ${{ matrix.platform }}
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release version
+        shell: bash
+        run: '[[ "$GROK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y protobuf-compiler cmake pkg-config libssl-dev
+          else
+            brew install protobuf
+          fi
+      - name: Build release asset
+        shell: bash
+        run: |
+          export PROTOC="$(command -v protoc)"
+          cargo build --locked -p xai-grok-pager-bin --release
+          mkdir release-assets
+          asset="grok-$GROK_VERSION-$PLATFORM"
+          cp target/release/xai-grok-pager "release-assets/$asset"
+          cd release-assets
+          "./$asset" --version
+          shasum -a 256 "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GROK_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish the stable release
+        shell: bash
+        run: |
+          printf '%s\n' "$GROK_VERSION" > release-assets/stable
+          cp crates/codegen/xai-grok-pager/scripts/install-release.sh release-assets/
+          gh release create "v$GROK_VERSION" --draft --target "$GITHUB_SHA" \
+            --title "Grok Build $GROK_VERSION" \
+            --notes "Distribution test for macOS (Apple Silicon) and Linux (x86_64)." \
+            release-assets/*
+          gh release edit "v$GROK_VERSION" --draft=false --latest
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-24.04
+    env:
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+      PREVIOUS: ${{ inputs.previous }}
+    steps:
+      - name: Install and verify the release
+        shell: bash
+        run: |
+          export GROK_HOME="$RUNNER_TEMP/grok-release-home"
+          curl -fsSL --retry 5 --retry-all-errors \
+            "$REPO_URL/releases/download/v$VERSION/install-release.sh" -o "$RUNNER_TEMP/install-release.sh"
+          bash "$RUNNER_TEMP/install-release.sh" "$REPO_URL" "$PREVIOUS"
+          if [[ -n "$PREVIOUS" ]]; then
+            "$GROK_HOME/bin/grok" update --check --json
+            "$GROK_HOME/bin/grok" update
+          fi
+          [[ "$(readlink "$GROK_HOME/bin/grok")" == */grok-"$VERSION"-linux-x86_64 ]]
+          "$GROK_HOME/bin/grok" --version | grep -F "$VERSION"

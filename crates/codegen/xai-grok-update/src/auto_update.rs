@@ -37,6 +37,9 @@ const MSG_RUN_UPDATE_MANUAL: &str = "Run `grok update` to get the latest version
 /// install.sh), not `curl`. In `VAR=x curl … | bash` the assignment applies to `curl` only and install.sh would fall back
 /// to stable.
 fn manual_install_cmd(channel: &str) -> String {
+    if let Some(repo) = crate::version::release_repository() {
+        return format!("Download and run install-release.sh from {repo}/releases/latest");
+    }
     // Only interpolate a well-formed channel ([A-Za-z0-9._-]) into the shell one-liner
     // Anything else falls back to stable (a working installer beats a broken quoted command)
     let channel = channel.trim();
@@ -515,6 +518,9 @@ fn env_installer() -> Option<&'static str> {
 }
 
 pub async fn get_installer() -> Option<&'static str> {
+    if crate::version::release_repository().is_some() {
+        return Some("internal");
+    }
     // Only an explicit override outranks the WinGet location; npm hints and stale config do not.
     if let Some(explicit) = std::env::var("GROK_INSTALLER")
         .ok()
@@ -1355,6 +1361,34 @@ async fn download_plain(url: &str, dest: &std::path::Path, with_progress: bool) 
     }
 }
 
+async fn download_release_binary(
+    repo: &str,
+    version: &str,
+    name: &str,
+    dest: &std::path::Path,
+) -> Result<()> {
+    let url = format!("{repo}/releases/download/v{version}/{name}");
+    let checksum = download_client()?
+        .get(format!("{url}.sha256"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let expected = windows_payload::parse_sha256_sidecar(&checksum)
+        .ok_or_else(|| anyhow::anyhow!("Invalid SHA-256 checksum for {name}"))?;
+    let staging = tempfile::tempdir_in(dest.parent().expect("binary download directory"))?;
+    let file = staging.path().join(name);
+    download_plain(&url, &file, true).await?;
+    let hash_file = file.clone();
+    let actual =
+        tokio::task::spawn_blocking(move || windows_payload::sha256_hex_of_file(&hash_file))
+            .await??;
+    anyhow::ensure!(expected == actual, "SHA-256 mismatch for {name}");
+    tokio::fs::rename(file, dest).await?;
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum Codec {
     Zstd,
@@ -1666,7 +1700,16 @@ async fn download_verified_from_base(
     eprintln!("  Downloading grok v{} ({})...", version, platform);
 
     // The downloaded binary is already +x (see `publish_downloaded_artifact`)
-    download_cli_artifact_from_gcs(gcs_base_url, &binary_name, &binary_path, true).await?;
+    if let Some(repo) = crate::version::release_repository() {
+        let name = if cfg!(windows) {
+            format!("{binary_name}.exe")
+        } else {
+            binary_name.clone()
+        };
+        download_release_binary(repo, &version, &name, &binary_path).await?;
+    } else {
+        download_cli_artifact_from_gcs(gcs_base_url, &binary_name, &binary_path, true).await?;
+    }
 
     // Smoke-test: run the binary before activating it
     // A truncated or corrupt download is caught here and never becomes the active grok

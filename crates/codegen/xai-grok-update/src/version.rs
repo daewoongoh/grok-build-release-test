@@ -24,9 +24,17 @@ pub(crate) const CLI_BASE_URL_FALLBACK: &str =
 /// Callers (channel-pointer fetch, binary download, in-app updater) try each in turn and stop at the first success.
 pub(crate) const CLI_BASE_URLS: &[&str] = &[CLI_BASE_URL_PRIMARY, CLI_BASE_URL_FALLBACK];
 
+/// Public GitHub or GHES repository fixed at build time for managed distribution.
+pub(crate) fn release_repository() -> Option<&'static str> {
+    option_env!("GROK_RELEASE_REPOSITORY")
+}
+
 /// [`CLI_BASE_URLS`], unless tests set `GROK_CLI_BASE_URL` to point fetches and downloads at one base (as they set `GROK_INSTALLER`).
 /// Loopback-only: downloads are verified by a smoke test, not a checksum, so redirecting to an arbitrary base could serve a hijacked install.
 pub(crate) fn cli_base_urls() -> Vec<String> {
+    if let Some(repo) = release_repository() {
+        return vec![format!("{repo}/releases/latest/download")];
+    }
     if let Some(base) = loopback_base_override() {
         return vec![base];
     }
@@ -284,6 +292,9 @@ pub(crate) async fn fetch_gcs_version(channel: &str) -> Result<String> {
 /// Test-only entry point: same as [`fetch_gcs_version`] but reads from `base_url` instead of the hardcoded GCS bucket.
 #[doc(hidden)]
 pub async fn fetch_gcs_version_from_base(channel: &str, base_url: &str) -> Result<String> {
+    if release_repository().is_some() {
+        return fetch_gcs_channel_pointer("stable", base_url).await;
+    }
     if channel == "alpha" {
         let (alpha_v, stable_v) = tokio::try_join!(
             fetch_gcs_channel_pointer("alpha", base_url),
