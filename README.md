@@ -54,9 +54,10 @@ features, and improvements in each release.
 ### Testing distribution with GitHub Releases
 
 The **Release distribution** workflow publishes a stable build for Apple
-Silicon macOS and x86-64 Linux. Run it from the Actions tab with a version such
-as `1.0.45`. Run it again with a higher version and the first version in the
-**previous** field to check that `grok update` installs the new release.
+Silicon macOS and x86-64 Linux. Run it from the Actions tab with an unused
+version. Run it again with a higher unused version and the first version in
+the **previous** field to check that `grok update` installs the new release
+on Linux. Use a previous release that includes a Linux asset.
 
 Download `install-release.sh` from the test repository's Releases page.
 Use an isolated install directory for testing:
@@ -66,6 +67,10 @@ export GROK_HOME="$HOME/.grok-release-test"
 bash install-release.sh https://github.com/daewoongoh/grok-build-release-test
 "$GROK_HOME/bin/grok" update --check
 ```
+
+The Apple Silicon test releases can also reproduce an upgrade from
+`1.0.45`. Pass `1.0.45` as the installer's second argument, then run
+`"$GROK_HOME/bin/grok" update`.
 
 For a public GitHub Enterprise Server repository with anonymous downloads,
 build with `GROK_RELEASE_REPOSITORY=https://HOST/OWNER/REPO` and
